@@ -1,0 +1,14 @@
+.env
+.env.*
+.secrets/
+*.zip
+*.pem
+*.crx
+dist/
+node_modules/
+native-host/node_modules/
+native-host/host.cmd
+native-host/host.sh
+native-host/com.roseos.tab_group_sweeper.json
+.DS_Store
+Thumbs.db

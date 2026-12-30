@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tab Group Sweeper</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body data-view="popup">
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <span class="bar b1"></span>
+          <span class="bar b2"></span>
+          <span class="bar b3"></span>
+        </div>
+        <div class="brand-text">
+          <h1>Tab Group Sweeper</h1>
+          <p id="summaryStats" class="subtitle">Loading tab groups…</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button
+          id="btnSweepToggle"
+          class="icon-pill sweep-pill"
+          type="button"
+          aria-pressed="false"
+          title="Browser-only Click-Sweep Mode: click groups on Chrome's bookmarks bar to zap on open"
+        >
+          <span aria-hidden="true">⚡</span>
+          <span id="sweepBtnLabel">Click-Sweep</span>
+        </button>
+
+        <button
+          id="btnHistoryToggle"
+          class="icon-pill undo-pill hidden"
+          type="button"
+          aria-expanded="false"
+          title="View or restore recently deleted open groups"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <path d="M3 7v6h6" />
+            <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+          </svg>
+          <span id="historyBtnLabel">Undo (0)</span>
+        </button>
+
+        <button id="btnOpenSidePanel" class="icon-btn" type="button" title="Dock in Chrome Side Panel">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <line x1="15" y1="3" x2="15" y2="21" />
+          </svg>
+          <span class="btn-label">Side Panel</span>
+        </button>
+
+        <button id="btnOpenTab" class="icon-btn" type="button" title="Open in Full Browser Tab">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M15 3h6v6" />
+            <path d="M10 14L21 3" />
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+          </svg>
+          <span class="btn-label">Full Tab</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Source Tabs: Saved Bar (Native LevelDB) vs Open Strip (chrome.tabGroups) -->
+    <nav class="source-tabs" aria-label="Tab group source">
+      <button id="btnTabSaved" class="source-tab active" type="button" aria-selected="true">
+        <span>Saved Bar (⊞)</span>
+        <span id="badgeSavedCount" class="tab-count-pill">…</span>
+      </button>
+      <button id="btnTabOpen" class="source-tab" type="button" aria-selected="false">
+        <span>Open on Strip</span>
+        <span id="badgeOpenCount" class="tab-count-pill">0</span>
+      </button>
+    </nav>
+
+    <!-- Active Click-Sweep Banner (Fallback Mode) -->
+    <section id="sweepBanner" class="sweep-banner hidden" role="region" aria-label="Click-Sweep Mode active">
+      <div class="sweep-banner-top">
+        <div class="sweep-title-row">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <strong id="sweepBannerTitle">Click-Sweep Active</strong>
+          <span id="sweepProtectedBadge" class="sweep-meta-pill">open groups protected</span>
+        </div>
+        <button id="btnStopSweep" class="stop-sweep-btn" type="button">Stop</button>
+      </div>
+      <p class="sweep-instructions">
+        Browser-only fallback: single-click any saved group on Chrome's <strong>⊞</strong> bar to delete on open.
+      </p>
+    </section>
+
+    <!-- Native Bulk Purge Confirmation Banner -->
+    <section id="purgeConfirmBanner" class="purge-confirm-banner hidden" role="alertdialog" aria-labelledby="purgeConfirmTitle">
+      <div class="purge-confirm-head">
+        <strong id="purgeConfirmTitle">Confirm Bulk Purge &amp; Quick Chrome Relaunch</strong>
+      </div>
+      <p id="purgeConfirmDesc" class="purge-confirm-desc"></p>
+      <div class="purge-confirm-actions">
+        <label class="orphan-check-wrap">
+          <input id="chkCleanOrphans" type="checkbox" checked />
+          <span id="orphanCheckLabel">Also purge orphaned tab records</span>
+        </label>
+        <div class="purge-btn-pair">
+          <button id="btnCancelPurge" class="secondary-btn" type="button">Cancel</button>
+          <button id="btnConfirmPurge" class="danger-btn" type="button">Backup, Purge &amp; Relaunch Chrome</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Recently Deleted Open Groups Drawer -->
+    <section id="historyDrawer" class="history-drawer hidden" aria-label="Recently deleted open groups">
+      <div class="history-header">
+        <span id="historyTitle">Recently Deleted Open Groups</span>
+        <div class="history-header-actions">
+          <button id="btnUndoLatest" class="chip-btn" type="button">Undo Latest</button>
+          <button id="btnClearHistory" class="ghost-btn" type="button">Clear</button>
+          <button id="btnCloseHistory" class="ghost-btn" type="button" aria-label="Hide restore list">&times;</button>
+        </div>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </section>
+
+    <!-- Search & Context Controls -->
+    <section class="controls" aria-label="Search and filter controls">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="8" />
+          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        </svg>
+        <input
+          id="searchInput"
+          type="text"
+          aria-label="Filter tab groups, titles, or domains"
+          placeholder="Search groups, tab titles, or URLs… (/)"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="btnClearSearch" class="clear-btn hidden" type="button" title="Clear search (Esc)" aria-label="Clear search">
+          &times;
+        </button>
+      </div>
+
+      <!-- Open Strip Toolbar -->
+      <div id="openToolbarRow" class="toolbar-row hidden">
+        <div class="segmented" role="group" aria-label="Window scope">
+          <button id="btnScopeAll" class="seg-btn active" type="button" aria-pressed="true">All Windows</button>
+          <button id="btnScopeCurrent" class="seg-btn" type="button" aria-pressed="false">This Window</button>
+        </div>
+
+        <div class="strip-controls">
+          <button id="btnToggleUngrouped" class="chip-btn" type="button" aria-pressed="false" title="Show or hide ungrouped loose tabs">
+            Loose Tabs
+          </button>
+          <button id="btnCollapseAll" class="chip-btn" type="button">Collapse Strip</button>
+          <button id="btnExpandAll" class="chip-btn" type="button">Expand Strip</button>
+        </div>
+      </div>
+
+      <!-- Saved Bar (Native LevelDB) Toolbar -->
+      <div id="savedToolbarRow" class="toolbar-row">
+        <div class="saved-status-left">
+          <span id="nativeStatusBadge" class="native-badge">Connecting Native Bridge…</span>
+          <select id="profileSelect" class="profile-select hidden" aria-label="Chrome profile"></select>
+        </div>
+        <div class="strip-controls">
+          <button id="btnRefreshSaved" class="chip-btn" type="button" title="Re-read Chrome Sync Data LevelDB snapshot">
+            ↻ Refresh
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bulk Selection Bar (Adapts to Saved Bar vs Open Strip) -->
+    <section id="bulkBar" class="bulk-bar hidden" aria-label="Bulk actions">
+      <label class="bulk-check-wrap">
+        <input id="chkSelectAll" type="checkbox" />
+        <span id="bulkCountLabel">Select all</span>
+      </label>
+
+      <!-- Open Strip Bulk Buttons -->
+      <div id="openBulkActions" class="bulk-actions hidden">
+        <button id="btnSelectCollapsed" class="ghost-btn" type="button">Select Collapsed</button>
+        <button id="btnBulkUngroup" class="secondary-btn" type="button" disabled>Ungroup</button>
+        <button id="btnBulkDelete" class="danger-btn" type="button" disabled>Delete Selected</button>
+      </div>
+
+      <!-- Saved Bar Bulk Buttons -->
+      <div id="savedBulkActions" class="bulk-actions">
+        <button id="btnSelectUntitled" class="ghost-btn" type="button" title="Select all unnamed saved groups">
+          Untitled
+        </button>
+        <button id="btnSelectTiny" class="ghost-btn" type="button" title="Select all saved groups with 0 or 1 tab">
+          ≤1 Tab
+        </button>
+        <button id="btnCopySavedMd" class="secondary-btn" type="button" disabled title="Copy selected saved groups as Markdown links">
+          Copy MD
+        </button>
+        <button id="btnBulkPurgeSaved" class="danger-btn" type="button" disabled title="Permanently purge selected saved groups via LevelDB sync tombstones">
+          Purge Selected
+        </button>
+      </div>
+    </section>
+
+    <!-- Main Group List -->
+    <main id="groupsContainer" class="groups-container" aria-live="polite"></main>
+
+    <!-- Empty / Native Setup State -->
+    <section id="emptyState" class="empty-state hidden">
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6">
+          <rect x="3" y="4" width="18" height="6" rx="2" />
+          <rect x="3" y="14" width="13" height="6" rx="2" />
+        </svg>
+      </div>
+      <h2 id="emptyTitle">No tab groups</h2>
+      <p id="emptyDesc"></p>
+
+      <div id="nativeSetupCard" class="tip-card hidden">
+        <strong id="nativeSetupHeading">Optional Power-User Companion: Saved Bar Bulk Purge</strong>
+        <p id="nativeSetupText">
+          To read and bulk-purge closed Saved Tab Groups directly from Chrome's local Sync LevelDB, install the open-source Native Messaging host from GitHub:
+        </p>
+        <code id="nativeInstallCmd" class="cmd-block"></code>
+        <button id="btnGrantNativePerm" class="empty-cta-btn hidden" type="button">
+          Enable Native Messaging Permission
+        </button>
+        <button id="btnCopyNativeCmd" class="empty-cta-btn" type="button">
+          Copy Install Command
+        </button>
+      </div>
+    </section>
+
+    <!-- Toast Bar -->
+    <div id="toastBar" class="toast-bar hidden" role="status" aria-live="polite">
+      <span id="toastMessage">Done</span>
+      <div class="toast-actions">
+        <button id="btnToastUndo" class="toast-undo-btn hidden" type="button">Undo</button>
+        <button id="btnToastDismiss" class="toast-close-btn" type="button" aria-label="Dismiss notification">&times;</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
