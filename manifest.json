@@ -1,8 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Tab Group Sweeper & Manager",
-  "version": "1.2.1",
+  "version": "1.2.3",
+  "author": "Lindsay Rose Ryan",
+  "homepage_url": "https://github.com/LindsayRoseRyan/tab-group-sweeper",
   "description": "Browse, search, and cleanly delete Chrome tab groups across windows, with optional Native Messaging bulk purge for Saved Tab Groups.",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none';"
+  },
   "permissions": [
     "tabs",
     "tabGroups",

@@ -10,5 +10,8 @@ native-host/node_modules/
 native-host/host.cmd
 native-host/host.sh
 native-host/com.roseos.tab_group_sweeper.json
+tests/node_modules/
+tests/test-results/
+tests/playwright-report/
 .DS_Store
 Thumbs.db

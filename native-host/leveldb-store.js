@@ -33,13 +33,13 @@ function getAppDataDir() {
     const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
     dir = path.join(base, "tab-group-sweeper");
   }
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
 
 function getBackupsRoot() {
   const dir = path.join(getAppDataDir(), "backups");
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
 

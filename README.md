@@ -1,6 +1,6 @@
 # Tab Group Sweeper & Manager
 
-A zero-build **Manifest V3** Chrome extension (with an optional cross-platform **Native Messaging LevelDB Companion**) to browse, search, focus, ungroup, and **cleanly delete** both open and closed Saved Tab Groups without leaving ghost entries.
+A zero-build **Manifest V3** Chrome extension (with an optional cross-platform **Native Messaging LevelDB Companion**) by **Rose ([Lindsay Rose Ryan](https://lindsayroseryan.com))** to browse, search, focus, ungroup, and **cleanly delete** both open and closed Saved Tab Groups without leaving ghost entries.
 
 ---
 
@@ -54,26 +54,37 @@ npm install
 
 ---
 
-## Building the Chrome Web Store Release `.zip`
+## Automated Verification & CWS Packaging
 
-To package a clean, POSIX-compliant Chrome Web Store upload archive (with `manifest.json` at the `.zip` root and `native-host/`, `.git/`, and dev docs excluded):
+### Playwright MV3 E2E, Security & WCAG 2.2 AA (`axe-core`) Suite
+Loads the real unpacked Manifest V3 extension inside Chromium, exercises real `chrome.tabGroups` mutations and session Undo, verifies native `<dialog>` focus trapping & restoration, validates URL/UUID security bounds, and runs `@axe-core/playwright` (`wcag22aa`) + Accessibility Tree (`toMatchAriaSnapshot`) checks:
+
+```bash
+cd tests
+npm install
+npx playwright install chromium
+npm test
+```
+
+### Chrome Web Store Release `.zip`
+Builds a clean, POSIX-compliant Chrome Web Store upload archive (with `manifest.json` at the `.zip` root and `native-host/`, `tests/`, `.git/`, and dev docs excluded):
 
 ```bash
 node scripts/package-cws.mjs
 ```
 
-Outputs `dist/tab-group-sweeper-v1.2.1-cws.zip`. See [`PRIVACY.md`](./PRIVACY.md) for the single-purpose privacy disclosure and CWS permission justifications.
+Outputs `dist/tab-group-sweeper-v1.2.2-cws.zip`. See [`PRIVACY.md`](./PRIVACY.md) and [`ACCESSIBILITY.md`](./ACCESSIBILITY.md).
 
 ---
 
-## Manifest V3 Best Practices Demonstrated
+## Engineering & Security Standards Demonstrated
 
 | Practice | Implementation in This Repo |
 | :--- | :--- |
 | **Optional Native Messaging (`optional_permissions`)** | Keeps `"nativeMessaging"` in `optional_permissions` so standard installs stay minimal and warning-free, requesting runtime consent via `chrome.permissions.request` only when the user enables the `Saved Bar (⊞)` companion. |
-| **Ephemeral Service Worker Resilience** | [`background.js`](./background.js) stores active state and 40-group Undo snapshots in `chrome.storage.session` and uses `chrome.alarms` for 15-minute idle auto-disarm. |
-| **Transient User-Activation Preservation** | `chrome.sidePanel.open({ windowId })` and `chrome.permissions.request` run synchronously inside click handlers before any `await` boundary. |
-| **Multi-Surface Single UI & Strict MV3 CSP** | Single zero-build UI ([`app.html`](./app.html), [`app.css`](./app.css), [`app.js`](./app.js)) across Popup (`Alt+Shift+G`), Side Panel, and Full Tab; 100% compliant with `script-src 'self'` and WCAG 2.2 AA ([`ACCESSIBILITY.md`](./ACCESSIBILITY.md)). |
+| **Defense-in-Depth Security** | Explicit MV3 CSP (`script-src 'self'; object-src 'none'; base-uri 'none'`), `sender.id === chrome.runtime.id` verification, HTTP(S) URL scheme allowlisting on tab restore/open, and strict UUID + profile regex + `1 MB` frame bounds in `native-host/host.js`. |
+| **AXTree-First WCAG 2.2 Level AA UI** | WAI-ARIA `tablist`/`tab` roving keyboard navigation, native `<dialog>` confirmation modal with focus restoration, `>= 4.5:1` dark-obsidian & teal contrast, `>= 24×24px` target sizes, `prefers-reduced-motion`, and `forced-colors` support. |
+| **Ephemeral Service Worker Resilience** | [`background.js`](./background.js) persists active state and 40-group Undo snapshots in `chrome.storage.session` and uses `chrome.alarms` for 15-minute idle auto-disarm. |
 
 ## License
 

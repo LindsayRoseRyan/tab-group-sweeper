@@ -29,6 +29,26 @@ function makeHistoryId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/**
+ * Security Guardrail: Strictly allow only http(s) and chrome://newtab URLs when
+ * reopening saved or deleted tabs, neutralizing javascript:, data:, or file: URIs.
+ */
+function sanitizeRestorableUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed || trimmed === "chrome://newtab" || trimmed === "chrome://newtab/") {
+    return "chrome://newtab/";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    // Fall through to safe default
+  }
+  return "chrome://newtab/";
+}
+
 // ============================================================================
 // Native Messaging Bridge Helpers
 // ============================================================================
@@ -84,7 +104,7 @@ async function openSavedGroupInWindow(savedGroup, targetWindowId) {
       try {
         const created = await chrome.tabs.create({
           windowId: winId,
-          url: t.url || "chrome://newtab/",
+          url: sanitizeRestorableUrl(t.url),
           active: false
         });
         if (created?.id) tabIds.push(created.id);
@@ -411,7 +431,7 @@ async function restoreHistoryItems(targetEntries) {
         try {
           const created = await chrome.tabs.create({
             windowId: targetWinId,
-            url: tabInfo.url || "chrome://newtab/",
+            url: sanitizeRestorableUrl(tabInfo.url),
             active: false
           });
           if (created?.id) createdTabIds.push(created.id);
@@ -519,7 +539,11 @@ chrome.tabs.onUpdated.addListener(async (_tabId, changeInfo) => {
 chrome.tabGroups.onRemoved.addListener(updateBadge);
 chrome.windows.onRemoved.addListener(updateBadge);
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender?.id && sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, error: "Unauthorized message sender" });
+    return false;
+  }
   (async () => {
     switch (msg?.type) {
       case "GET_SESSION_STATUS": {

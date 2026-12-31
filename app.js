@@ -1,7 +1,8 @@
-// Tab Group Sweeper & Manager (v1.2.0)
-// Unified UI for BOTH:
-// 1. "Saved Bar (⊞)" — All closed & synced Saved Tab Groups read live via MV3 Native Messaging (`Sync Data\LevelDB`)
-// 2. "Open on Strip" — Live in-session tab groups via `chrome.tabGroups`
+// Tab Group Sweeper & Manager (v1.2.3) — Rose's Digital Workshop
+// Default Browser-First UX for regular Chrome Web Store users + Progressive Disclosure
+// for the optional MV3 Native Messaging LevelDB Companion.
+
+const NATIVE_HOST_NAME = "com.roseos.tab_group_sweeper";
 
 const CHROME_GROUP_COLORS = {
   grey: "#9aa0a6",
@@ -18,14 +19,15 @@ const CHROME_GROUP_COLORS = {
 const FALLBACK_ICON_DATA_URI =
   "data:image/svg+xml;utf8," +
   encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>'
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#97a8c9" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>'
   );
 
 const PREFS_STORAGE_KEY = "uiPreferences";
 
 const state = {
   viewMode: "popup",
-  activeSource: "saved", // "saved" | "open"
+  activeSource: "open", // Regular users ALWAYS start in clean zero-setup "Open on Strip" mode!
+  hasExplicitSourcePref: false,
   currentWindowId: null,
   extensionId: chrome.runtime.id,
   scope: "all",
@@ -33,7 +35,6 @@ const state = {
   showHistoryDrawer: false,
   searchQuery: "",
 
-  // Open strip state
   openGroups: [],
   ungroupedByWindow: new Map(),
   windowOrder: [],
@@ -43,11 +44,9 @@ const state = {
   sweepState: { active: false, protectedGroupIds: [], sweptCount: 0 },
   deletedHistory: [],
 
-  // Saved Bar (Native Messaging LevelDB) state
   nativeConnected: false,
-  nativePermMissing: false,
-  nativeLoading: true,
-  hasExplicitSourcePref: false,
+  nativePermMissing: true,
+  nativeLoading: false,
   nativeError: null,
   selectedProfile: "Default",
   profiles: [],
@@ -55,7 +54,9 @@ const state = {
   orphanTabCount: 0,
   selectedSavedGuids: new Set(),
   expandedSavedGuids: new Set(),
-  pendingPurgeGuids: null, // Array of GUIDs awaiting Confirm Purge
+  pendingPurgeGuids: null,
+  lastPurgeTriggerEl: null,
+  lastCompanionTriggerEl: null,
 
   toastTimer: null,
   isMutating: false
@@ -70,22 +71,34 @@ const els = {
   btnOpenSidePanel: document.getElementById("btnOpenSidePanel"),
   btnOpenTab: document.getElementById("btnOpenTab"),
 
+  sourceTablist: document.getElementById("sourceTablist"),
   btnTabSaved: document.getElementById("btnTabSaved"),
   btnTabOpen: document.getElementById("btnTabOpen"),
   badgeSavedCount: document.getElementById("badgeSavedCount"),
   badgeOpenCount: document.getElementById("badgeOpenCount"),
+  groupsTabPanel: document.getElementById("groupsTabPanel"),
 
   sweepBanner: document.getElementById("sweepBanner"),
   sweepBannerTitle: document.getElementById("sweepBannerTitle"),
   sweepProtectedBadge: document.getElementById("sweepProtectedBadge"),
   btnStopSweep: document.getElementById("btnStopSweep"),
 
-  purgeConfirmBanner: document.getElementById("purgeConfirmBanner"),
+  purgeConfirmDialog: document.getElementById("purgeConfirmDialog"),
   purgeConfirmDesc: document.getElementById("purgeConfirmDesc"),
   chkCleanOrphans: document.getElementById("chkCleanOrphans"),
   orphanCheckLabel: document.getElementById("orphanCheckLabel"),
   btnCancelPurge: document.getElementById("btnCancelPurge"),
   btnConfirmPurge: document.getElementById("btnConfirmPurge"),
+
+  btnOpenCompanionModal: document.getElementById("btnOpenCompanionModal"),
+  companionDialog: document.getElementById("companionDialog"),
+  companionPermStep: document.getElementById("companionPermStep"),
+  companionCmdStep: document.getElementById("companionCmdStep"),
+  nativeSetupText: document.getElementById("nativeSetupText"),
+  nativeInstallCmd: document.getElementById("nativeInstallCmd"),
+  btnGrantNativePerm: document.getElementById("btnGrantNativePerm"),
+  btnCopyNativeCmd: document.getElementById("btnCopyNativeCmd"),
+  btnCloseCompanion: document.getElementById("btnCloseCompanion"),
 
   historyDrawer: document.getElementById("historyDrawer"),
   historyTitle: document.getElementById("historyTitle"),
@@ -127,12 +140,8 @@ const els = {
   emptyState: document.getElementById("emptyState"),
   emptyTitle: document.getElementById("emptyTitle"),
   emptyDesc: document.getElementById("emptyDesc"),
-  nativeSetupCard: document.getElementById("nativeSetupCard"),
-  nativeSetupHeading: document.getElementById("nativeSetupHeading"),
-  nativeSetupText: document.getElementById("nativeSetupText"),
-  nativeInstallCmd: document.getElementById("nativeInstallCmd"),
-  btnGrantNativePerm: document.getElementById("btnGrantNativePerm"),
-  btnCopyNativeCmd: document.getElementById("btnCopyNativeCmd"),
+  regularSweepTipCard: document.getElementById("regularSweepTipCard"),
+  btnEmptyStartSweep: document.getElementById("btnEmptyStartSweep"),
 
   toastBar: document.getElementById("toastBar"),
   toastMessage: document.getElementById("toastMessage"),
@@ -147,6 +156,18 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function sanitizeHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject invalid URL
+  }
+  return null;
 }
 
 function getFaviconUrl(pageUrl, fallbackFavIconUrl) {
@@ -185,8 +206,7 @@ function formatRelativeAge(timestampMs) {
   if (hrs < 24) return `${hrs}h ago`;
   const days = Math.floor(hrs / 24);
   if (days < 30) return `${days}d ago`;
-  const months = Math.floor(days / 30);
-  return `${months}mo ago`;
+  return `${Math.floor(days / 30)}mo ago`;
 }
 
 function showToast(message, showUndo = false) {
@@ -197,6 +217,85 @@ function showToast(message, showUndo = false) {
   state.toastTimer = setTimeout(() => {
     els.toastBar.classList.add("hidden");
   }, 8000);
+}
+
+// Direct fallback call if the Service Worker has not yet bound `sendNativeMessage`
+// right after `chrome.permissions.request({ permissions: ["nativeMessaging"] })` resolves!
+async function sendNativeRequestWithFallback(bgMsg, directPayload) {
+  const res = await chrome.runtime.sendMessage(bgMsg);
+  if (
+    !res?.ok &&
+    !res?.permissionMissing &&
+    typeof chrome.runtime.sendNativeMessage === "function"
+  ) {
+    try {
+      const directRes = await chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, directPayload);
+      if (directRes) return directRes;
+    } catch (err) {
+      return {
+        ok: false,
+        nativeUnavailable: true,
+        extensionId: chrome.runtime.id,
+        error: err?.message || String(err)
+      };
+    }
+  }
+  return res;
+}
+
+function openPurgeDialog(guids, triggerEl = null) {
+  if (!guids?.length) return;
+  state.pendingPurgeGuids = guids;
+  state.lastPurgeTriggerEl = triggerEl || document.activeElement;
+
+  const targets = state.savedGroups.filter((g) => guids.includes(g.guid));
+  const tabSum = targets.reduce((a, g) => a + g.tabs.length, 0);
+  els.purgeConfirmDesc.textContent =
+    `Permanently delete ${targets.length} Saved Tab Group${targets.length === 1 ? "" : "s"} (${tabSum} saved tab${tabSum === 1 ? "" : "s"}) from profile "${state.selectedProfile}"? ` +
+    `A full LevelDB backup is saved first, then Chrome closes for ~2s to write Google Sync deletion tombstones and immediately reopens your current session.`;
+  els.orphanCheckLabel.textContent =
+    state.orphanTabCount > 0
+      ? `Also clean ${state.orphanTabCount} orphaned saved-tab record${state.orphanTabCount === 1 ? "" : "s"}`
+      : "Also clean orphaned saved-tab records";
+
+  if (!els.purgeConfirmDialog.open) {
+    els.purgeConfirmDialog.showModal();
+  }
+}
+
+function closePurgeDialog() {
+  state.pendingPurgeGuids = null;
+  if (els.purgeConfirmDialog.open) {
+    els.purgeConfirmDialog.close();
+  }
+}
+
+function updateCompanionModalStep() {
+  const isWin = navigator.userAgent.includes("Windows");
+  els.nativeSetupText.textContent = isWin
+    ? "Companion host not detected yet. From the cloned GitHub repository folder, run once in PowerShell:"
+    : "Companion host not detected yet. From the cloned GitHub repository folder, run once in your terminal:";
+  els.nativeInstallCmd.textContent = isWin
+    ? `cd native-host; npm install; powershell -ExecutionPolicy Bypass -File .\\install-host.ps1 -ExtensionId ${state.extensionId}`
+    : `cd native-host && npm install && ./install-host.sh ${state.extensionId}`;
+
+  if (state.nativePermMissing) {
+    els.companionPermStep.classList.remove("hidden");
+    els.companionCmdStep.classList.add("hidden");
+  } else {
+    els.companionPermStep.classList.add("hidden");
+    els.companionCmdStep.classList.remove("hidden");
+  }
+}
+
+async function openCompanionDialog(triggerEl = null) {
+  state.lastCompanionTriggerEl = triggerEl || document.activeElement;
+  const hasPerm = await chrome.permissions.contains({ permissions: ["nativeMessaging"] });
+  state.nativePermMissing = !hasPerm;
+  updateCompanionModalStep();
+  if (!els.companionDialog.open) {
+    els.companionDialog.showModal();
+  }
 }
 
 async function loadPrefsAndSession() {
@@ -247,19 +346,31 @@ async function syncSessionStatusFromBackground() {
   }
 }
 
-async function refreshNativeSavedGroups() {
+async function probeNativeSavedGroupsIfPermitted(forceSwitchOnConnect = false) {
+  const hasPerm = await chrome.permissions.contains({ permissions: ["nativeMessaging"] });
+  state.nativePermMissing = !hasPerm;
+  if (!hasPerm) {
+    // Regular user: stay cleanly in Open on Strip mode with ZERO error badges or commands!
+    state.nativeConnected = false;
+    state.activeSource = "open";
+    render();
+    return false;
+  }
+
   state.nativeLoading = true;
+  els.groupsContainer.setAttribute("aria-busy", "true");
   render();
 
-  const res = await chrome.runtime.sendMessage({
-    type: "NATIVE_LIST_SAVED_GROUPS",
-    profile: state.selectedProfile
-  });
+  const res = await sendNativeRequestWithFallback(
+    { type: "NATIVE_LIST_SAVED_GROUPS", profile: state.selectedProfile },
+    { action: "LIST_SAVED_GROUPS", profile: state.selectedProfile }
+  );
 
   state.nativeLoading = false;
+  els.groupsContainer.setAttribute("aria-busy", "false");
+
   if (res?.ok) {
     state.nativeConnected = true;
-    state.nativePermMissing = false;
     state.nativeError = null;
     state.selectedProfile = res.profile || state.selectedProfile;
     state.profiles = Array.isArray(res.profiles) ? res.profiles : [];
@@ -270,17 +381,20 @@ async function refreshNativeSavedGroups() {
     for (const g of [...state.selectedSavedGuids]) {
       if (!validGuids.has(g)) state.selectedSavedGuids.delete(g);
     }
-  } else {
-    state.nativeConnected = false;
-    state.nativePermMissing = Boolean(res?.permissionMissing);
-    state.nativeError = res?.error || "Native host unavailable";
-    if (res?.extensionId) state.extensionId = res.extensionId;
-    if (!state.hasExplicitSourcePref && state.openGroups.length > 0) {
-      state.activeSource = "open";
+
+    if (forceSwitchOnConnect || (!state.hasExplicitSourcePref && state.savedGroups.length > 0)) {
+      state.activeSource = "saved";
+      savePrefs();
     }
+    render();
+    return true;
   }
 
+  state.nativeConnected = false;
+  state.nativeError = res?.error || "Native host unavailable";
+  state.activeSource = "open";
   render();
+  return false;
 }
 
 async function refreshOpenGroups() {
@@ -405,25 +519,38 @@ function renderHeaderAndBanners() {
   const savedTabsTotal = state.savedGroups.reduce((a, g) => a + g.tabs.length, 0);
   const openTotal = state.openGroups.length;
 
-  els.badgeSavedCount.textContent = state.nativeLoading
-    ? "…"
-    : state.nativeConnected
-      ? String(savedTotal)
-      : "!";
-  els.badgeOpenCount.textContent = String(openTotal);
-
-  els.btnTabSaved.classList.toggle("active", state.activeSource === "saved");
-  els.btnTabSaved.setAttribute("aria-selected", String(state.activeSource === "saved"));
-  els.btnTabOpen.classList.toggle("active", state.activeSource === "open");
-  els.btnTabOpen.setAttribute("aria-selected", String(state.activeSource === "open"));
-
+  // Show the 2-tab switcher ONLY when the Native Bridge is connected!
+  // Regular browser-only users never see a broken/setup tab on the main screen.
   if (state.nativeConnected) {
+    els.sourceTablist.classList.remove("hidden");
+    const isSavedTab = state.activeSource === "saved";
+    els.badgeSavedCount.textContent = state.nativeLoading ? "…" : String(savedTotal);
+    els.badgeOpenCount.textContent = String(openTotal);
+
+    els.btnTabSaved.classList.toggle("active", isSavedTab);
+    els.btnTabSaved.setAttribute("aria-selected", String(isSavedTab));
+    els.btnTabSaved.setAttribute("tabindex", isSavedTab ? "0" : "-1");
+
+    els.btnTabOpen.classList.toggle("active", !isSavedTab);
+    els.btnTabOpen.setAttribute("aria-selected", String(!isSavedTab));
+    els.btnTabOpen.setAttribute("tabindex", !isSavedTab ? "0" : "-1");
+
+    els.groupsTabPanel.setAttribute("role", "tabpanel");
+    els.groupsTabPanel.setAttribute("aria-labelledby", isSavedTab ? "btnTabSaved" : "btnTabOpen");
+    els.btnOpenCompanionModal.textContent = "Companion Connected";
     els.summaryStats.textContent = `${savedTotal} saved (${savedTabsTotal} tabs) · ${openTotal} open on strip`;
   } else {
-    els.summaryStats.textContent = `${openTotal} open group${openTotal === 1 ? "" : "s"} on strip`;
+    els.sourceTablist.classList.add("hidden");
+    els.groupsTabPanel.removeAttribute("role");
+    els.groupsTabPanel.removeAttribute("aria-labelledby");
+    els.btnOpenCompanionModal.textContent = "Offline Sync Companion";
+    const openTabsCount = state.openGroups.reduce((a, g) => a + g.tabs.length, 0);
+    els.summaryStats.textContent =
+      openTotal > 0
+        ? `${openTotal} open group${openTotal === 1 ? "" : "s"} · ${openTabsCount} tab${openTabsCount === 1 ? "" : "s"}`
+        : "0 open tab groups on strip";
   }
 
-  // Click-Sweep Banner
   const isArmed = Boolean(state.sweepState?.active);
   const sweptCount = state.sweepState?.sweptCount || 0;
   els.btnSweepToggle.classList.toggle("is-armed", isArmed);
@@ -441,25 +568,9 @@ function renderHeaderAndBanners() {
     els.sweepProtectedBadge.textContent = `${protCount} open protected`;
   }
 
-  // Purge Confirm Dialog
-  if (state.pendingPurgeGuids && state.pendingPurgeGuids.length > 0) {
-    const targets = state.savedGroups.filter((g) => state.pendingPurgeGuids.includes(g.guid));
-    const tabSum = targets.reduce((a, g) => a + g.tabs.length, 0);
-    els.purgeConfirmDesc.textContent =
-      `Permanently delete ${targets.length} Saved Tab Group${targets.length === 1 ? "" : "s"} (${tabSum} saved tabs) from profile "${state.selectedProfile}"? ` +
-      `A full LevelDB backup is saved first, then Chrome closes for ~2s to write Google Sync deletion tombstones and immediately reopens your current tabs.`;
-    els.orphanCheckLabel.textContent =
-      state.orphanTabCount > 0
-        ? `Also clean ${state.orphanTabCount} orphaned saved-tab record${state.orphanTabCount === 1 ? "" : "s"}`
-        : "Also clean orphaned saved-tab records";
-    els.purgeConfirmBanner.classList.remove("hidden");
-  } else {
-    els.purgeConfirmBanner.classList.add("hidden");
-  }
-
-  // Session Undo History
   const histCount = state.deletedHistory.length;
   els.btnHistoryToggle.classList.toggle("hidden", histCount === 0);
+  els.btnHistoryToggle.setAttribute("aria-expanded", String(state.showHistoryDrawer && histCount > 0));
   if (histCount > 0) {
     els.historyBtnLabel.textContent = `Undo (${histCount})`;
   }
@@ -473,7 +584,7 @@ function renderHeaderAndBanners() {
         return `
           <div class="history-item">
             <div class="history-item-left">
-              <span class="history-dot" style="background:${hex}"></span>
+              <span class="history-dot" style="background:${hex}" aria-hidden="true"></span>
               <span class="history-name">${name}</span>
               <span class="history-tag">${tabCount} tab${tabCount === 1 ? "" : "s"}</span>
             </div>
@@ -482,6 +593,7 @@ function renderHeaderAndBanners() {
               class="restore-one-btn"
               data-history-action="restore-one"
               data-history-id="${escapeHtml(item.id)}"
+              aria-label="Restore ${name}"
             >Restore</button>
           </div>
         `;
@@ -497,19 +609,14 @@ function renderSavedBarView() {
   els.savedToolbarRow.classList.remove("hidden");
   els.openBulkActions.classList.add("hidden");
   els.savedBulkActions.classList.remove("hidden");
+  els.regularSweepTipCard.classList.add("hidden");
 
-  // Native Bridge Status Badge & Profile selector
-  els.nativeStatusBadge.classList.remove("is-connected", "is-missing");
-  if (state.nativeLoading) {
-    els.nativeStatusBadge.textContent = "Reading LevelDB snapshot…";
-  } else if (state.nativeConnected) {
-    els.nativeStatusBadge.classList.add("is-connected");
-    const orphanNote = state.orphanTabCount > 0 ? ` · ${state.orphanTabCount} orphans` : "";
-    els.nativeStatusBadge.textContent = `● Live Sync DB${orphanNote}`;
-  } else {
-    els.nativeStatusBadge.classList.add("is-missing");
-    els.nativeStatusBadge.textContent = "Native Bridge Not Connected";
-  }
+  els.nativeStatusBadge.classList.remove("is-missing");
+  els.nativeStatusBadge.classList.add("is-connected");
+  const orphanNote = state.orphanTabCount > 0 ? ` · ${state.orphanTabCount} orphans` : "";
+  els.nativeStatusBadge.textContent = state.nativeLoading
+    ? "Reading LevelDB snapshot…"
+    : `● Live Sync DB${orphanNote}`;
 
   if (state.profiles.length > 1) {
     els.profileSelect.classList.remove("hidden");
@@ -522,43 +629,6 @@ function renderSavedBarView() {
   } else {
     els.profileSelect.classList.add("hidden");
   }
-
-  if (!state.nativeConnected && !state.nativeLoading) {
-    els.bulkBar.classList.add("hidden");
-    els.groupsContainer.classList.add("hidden");
-    els.emptyState.classList.remove("hidden");
-    els.nativeSetupCard.classList.remove("hidden");
-
-    if (state.nativePermMissing) {
-      els.emptyTitle.textContent = "Enable Optional Native Bridge Permission";
-      els.emptyDesc.textContent =
-        "Native Messaging is kept as an optional permission so browser-only installs stay lightweight.";
-      els.nativeSetupHeading.textContent = "Step 1: Grant Optional Permission";
-      els.nativeSetupText.textContent =
-        "Click below to allow Tab Group Sweeper to talk to the local Native Messaging companion host (`com.roseos.tab_group_sweeper`):";
-      els.nativeInstallCmd.classList.add("hidden");
-      els.btnCopyNativeCmd.classList.add("hidden");
-      els.btnGrantNativePerm.classList.remove("hidden");
-    } else {
-      const isWin = navigator.userAgent.includes("Windows");
-      els.emptyTitle.textContent = "Optional Native Companion Not Installed";
-      els.emptyDesc.textContent =
-        "Chrome sandboxes closed Saved Tab Groups from pure browser JS. Install the open-source local host (or use Open on Strip / ⚡ Click-Sweep without it):";
-      els.nativeSetupHeading.textContent = "Register Local Native Messaging Host";
-      els.nativeSetupText.textContent = isWin
-        ? "From the cloned repository folder, run in PowerShell (no Admin required):"
-        : "From the cloned repository folder, run in your terminal:";
-      els.nativeInstallCmd.textContent = isWin
-        ? `cd native-host; npm install; powershell -ExecutionPolicy Bypass -File .\\install-host.ps1 -ExtensionId ${state.extensionId}`
-        : `cd native-host && npm install && ./install-host.sh ${state.extensionId}`;
-      els.nativeInstallCmd.classList.remove("hidden");
-      els.btnCopyNativeCmd.classList.remove("hidden");
-      els.btnGrantNativePerm.classList.add("hidden");
-    }
-    return;
-  }
-
-  els.nativeSetupCard.classList.add("hidden");
 
   const visible = getFilteredSavedGroups();
 
@@ -580,7 +650,6 @@ function renderSavedBarView() {
     return;
   }
 
-  // Bulk bar for Saved Groups
   els.bulkBar.classList.remove("hidden");
   const selectedVisible = visible.filter((g) => state.selectedSavedGuids.has(g.guid));
   const totalSelected = state.selectedSavedGuids.size;
@@ -608,7 +677,6 @@ function renderSavedBarView() {
   els.emptyState.classList.add("hidden");
   els.groupsContainer.classList.remove("hidden");
 
-  // Cross-check titles against currently open groups so user sees which ones are currently open on strip
   const openTitlesColors = new Set(
     state.openGroups.map((og) => `${(og.title || "").trim()}::${og.color}`)
   );
@@ -697,22 +765,25 @@ function renderSavedBarView() {
               class="card-btn"
               data-saved-action="open-saved-group"
               data-guid="${escapeHtml(grp.guid)}"
+              aria-label="Open saved group ${displayTitle}"
               title="Open all ${grp.tabs.length} tab(s) as an active group in this Chrome window"
-            >↗ Open</button>
+            ><span aria-hidden="true">↗ </span>Open</button>
 
             <button
               type="button"
               class="card-btn"
               data-saved-action="copy-one-md"
               data-guid="${escapeHtml(grp.guid)}"
+              aria-label="Copy MD for ${displayTitle}"
               title="Copy group links as Markdown"
-            >MD</button>
+            >Copy MD</button>
 
             <button
               type="button"
               class="card-btn delete-btn"
               data-saved-action="purge-one-saved"
               data-guid="${escapeHtml(grp.guid)}"
+              aria-label="Purge saved group ${displayTitle}"
               title="Stage this Saved Tab Group for LevelDB Purge"
             >Purge</button>
           </div>
@@ -733,11 +804,13 @@ function renderOpenStripView() {
   els.openToolbarRow.classList.remove("hidden");
   els.savedBulkActions.classList.add("hidden");
   els.openBulkActions.classList.remove("hidden");
-  els.nativeSetupCard.classList.add("hidden");
 
   els.btnScopeAll.classList.toggle("active", state.scope === "all");
+  els.btnScopeAll.setAttribute("aria-pressed", String(state.scope === "all"));
   els.btnScopeCurrent.classList.toggle("active", state.scope === "current");
+  els.btnScopeCurrent.setAttribute("aria-pressed", String(state.scope === "current"));
   els.btnToggleUngrouped.classList.toggle("active", state.showUngrouped);
+  els.btnToggleUngrouped.setAttribute("aria-pressed", String(state.showUngrouped));
 
   const visibleGroups = getFilteredOpenGroups();
   const visibleUngrouped = getFilteredUngrouped();
@@ -774,13 +847,22 @@ function renderOpenStripView() {
   if (visibleGroups.length === 0 && visibleUngrouped.length === 0) {
     els.groupsContainer.classList.add("hidden");
     els.emptyState.classList.remove("hidden");
-    els.emptyTitle.textContent = state.searchQuery.trim()
-      ? "No matching open groups"
-      : "No open tab groups on your strip";
-    els.emptyDesc.textContent =
-      state.savedGroups.length > 0
-        ? `You have ${state.savedGroups.length} closed Saved Tab Groups — switch to the "Saved Bar (⊞)" tab above to browse or bulk-purge them without opening each one!`
-        : "Groups currently open in your browser windows appear here.";
+    const showSweepTip = !state.searchQuery.trim() && !state.sweepState?.active && !state.nativeConnected;
+    els.regularSweepTipCard.classList.toggle("hidden", !showSweepTip);
+
+    if (state.searchQuery.trim()) {
+      els.emptyTitle.textContent = "No matching open groups";
+      els.emptyDesc.textContent = `Nothing matched "${state.searchQuery.trim()}". Press Esc to clear.`;
+    } else if (state.sweepState?.active) {
+      els.emptyTitle.textContent = "Ready — click saved groups on Chrome's ⊞ bar";
+      els.emptyDesc.textContent = "Each saved group you click on Chrome's bookmarks bar will be caught and deleted automatically.";
+    } else if (state.nativeConnected && state.savedGroups.length > 0) {
+      els.emptyTitle.textContent = "No open tab groups on your strip";
+      els.emptyDesc.textContent = `You have ${state.savedGroups.length} closed Saved Tab Groups — switch to "Saved Bar (⊞)" above to manage them.`;
+    } else {
+      els.emptyTitle.textContent = "No open tab groups on your strip";
+      els.emptyDesc.textContent = "Groups currently open in your browser windows appear here.";
+    }
     els.groupsContainer.innerHTML = "";
     return;
   }
@@ -828,12 +910,12 @@ function renderOpenStripView() {
         <button
           type="button"
           class="swatch-btn ${grp.color === colorName ? "active" : ""}"
-          style="background:${hex}"
           data-open-action="set-color"
           data-group-id="${grp.id}"
           data-color="${colorName}"
-          aria-label="Color ${colorName}"
-        ></button>
+          aria-label="Set group color to ${colorName}"
+          aria-pressed="${grp.color === colorName}"
+        ><span class="swatch-dot" style="background:${hex}" aria-hidden="true"></span></button>
       `
       )
       .join("");
@@ -862,7 +944,7 @@ function renderOpenStripView() {
               class="tab-close-btn"
               data-open-action="close-tab"
               data-tab-id="${tab.id}"
-              aria-label="Close tab"
+              aria-label="Close tab ${tabTitle}"
             >&times;</button>
           </div>
         `;
@@ -883,15 +965,17 @@ function renderOpenStripView() {
               data-open-action="select-open"
               data-group-id="${grp.id}"
               ${isSelected ? "checked" : ""}
-              aria-label="Select ${displayTitle}"
+              aria-label="Select group ${displayTitle}"
             />
             <button
               type="button"
-              class="color-dot"
+              class="color-dot-btn"
               data-open-action="toggle-edit"
               data-group-id="${grp.id}"
+              aria-label="Change color or name for ${displayTitle}"
+              aria-expanded="${isEditing}"
               title="Rename or change color"
-            ></button>
+            ><span class="color-dot" aria-hidden="true"></span></button>
             <button
               type="button"
               class="group-toggle"
@@ -909,10 +993,10 @@ function renderOpenStripView() {
           </div>
 
           <div class="group-actions">
-            <button type="button" class="card-btn" data-open-action="focus-group" data-group-id="${grp.id}" title="Focus group">Focus</button>
-            <button type="button" class="card-btn" data-open-action="toggle-edit" data-group-id="${grp.id}" title="Rename or recolor">Edit</button>
-            <button type="button" class="card-btn" data-open-action="ungroup-single" data-group-id="${grp.id}" title="Ungroup (keep tabs)">Ungroup</button>
-            <button type="button" class="card-btn delete-btn" data-open-action="delete-single" data-group-id="${grp.id}" title="Ungroup & close tabs cleanly">Delete</button>
+            <button type="button" class="card-btn" data-open-action="focus-group" data-group-id="${grp.id}" aria-label="Focus group ${displayTitle}">Focus</button>
+            <button type="button" class="card-btn" data-open-action="toggle-edit" data-group-id="${grp.id}" aria-expanded="${isEditing}" aria-label="Edit group ${displayTitle}">Edit</button>
+            <button type="button" class="card-btn" data-open-action="ungroup-single" data-group-id="${grp.id}" aria-label="Ungroup ${displayTitle}">Ungroup</button>
+            <button type="button" class="card-btn delete-btn" data-open-action="delete-single" data-group-id="${grp.id}" aria-label="Delete group ${displayTitle}">Delete</button>
           </div>
         </div>
 
@@ -921,10 +1005,10 @@ function renderOpenStripView() {
             ? `
           <div class="group-edit-drawer">
             <div class="rename-input-wrap">
-              <input type="text" class="rename-input" data-group-id="${grp.id}" value="${escapeHtml(grp.title || "")}" placeholder="Group name…" />
+              <input type="text" class="rename-input" data-group-id="${grp.id}" value="${escapeHtml(grp.title || "")}" aria-label="Group name for ${displayTitle}" placeholder="Group name…" />
               <button type="button" class="save-rename-btn" data-open-action="save-rename" data-group-id="${grp.id}">Save</button>
             </div>
-            <div class="color-swatches">${swatchesHtml}</div>
+            <div class="color-swatches" role="group" aria-label="Group color options">${swatchesHtml}</div>
           </div>
         `
             : ""
@@ -950,7 +1034,7 @@ function renderOpenStripView() {
               <span class="tab-title">${tabTitle}</span>
               ${domain ? `<span class="tab-domain">${domain}</span>` : ""}
             </button>
-            <button type="button" class="tab-close-btn" data-open-action="close-tab" data-tab-id="${tab.id}">&times;</button>
+            <button type="button" class="tab-close-btn" data-open-action="close-tab" data-tab-id="${tab.id}" aria-label="Close loose tab ${tabTitle}">&times;</button>
           </div>
         `;
       })
@@ -973,12 +1057,20 @@ function renderOpenStripView() {
   }
 
   els.groupsContainer.innerHTML = htmlParts.join("");
+
+  if (state.editingGroupId) {
+    const input = els.groupsContainer.querySelector(`.rename-input[data-group-id="${state.editingGroupId}"]`);
+    if (input && document.activeElement !== input) {
+      input.focus();
+      input.select();
+    }
+  }
 }
 
 function render() {
   els.btnClearSearch.classList.toggle("hidden", !state.searchQuery);
   renderHeaderAndBanners();
-  if (state.activeSource === "saved") {
+  if (state.nativeConnected && state.activeSource === "saved") {
     renderSavedBarView();
   } else {
     renderOpenStripView();
@@ -1013,19 +1105,31 @@ async function executeConfirmedNativePurge() {
   const cleanOrphans = Boolean(els.chkCleanOrphans.checked);
 
   els.btnConfirmPurge.disabled = true;
+  els.btnConfirmPurge.setAttribute("aria-busy", "true");
   els.btnConfirmPurge.textContent = "Backing up & closing Chrome…";
 
-  const res = await chrome.runtime.sendMessage({
-    type: "NATIVE_PURGE_SAVED_GROUPS",
-    profile: state.selectedProfile,
-    groupGuids: guids,
-    cleanOrphans,
-    relaunch: true
-  });
+  const res = await sendNativeRequestWithFallback(
+    {
+      type: "NATIVE_PURGE_SAVED_GROUPS",
+      profile: state.selectedProfile,
+      groupGuids: guids,
+      cleanOrphans,
+      relaunch: true
+    },
+    {
+      action: "SCHEDULE_BULK_PURGE",
+      profile: state.selectedProfile,
+      groupGuids: guids,
+      cleanOrphans,
+      relaunch: true
+    }
+  );
 
   if (!res?.ok) {
     els.btnConfirmPurge.disabled = false;
+    els.btnConfirmPurge.setAttribute("aria-busy", "false");
     els.btnConfirmPurge.textContent = "Backup, Purge & Relaunch Chrome";
+    closePurgeDialog();
     showToast(`Purge error: ${res?.error || "Native host error"}`);
   }
 }
@@ -1084,6 +1188,17 @@ async function ungroupOpenGroups(groupIds) {
   }
 }
 
+function switchSourceTab(nextSource, focusTabBtn = false) {
+  state.activeSource = nextSource;
+  state.hasExplicitSourcePref = true;
+  closePurgeDialog();
+  savePrefs();
+  render();
+  if (focusTabBtn) {
+    (nextSource === "saved" ? els.btnTabSaved : els.btnTabOpen).focus();
+  }
+}
+
 // ============================================================================
 // Event Bindings
 // ============================================================================
@@ -1099,19 +1214,71 @@ function bindEvents() {
     true
   );
 
-  // Source Tab Switcher
-  els.btnTabSaved.addEventListener("click", () => {
-    state.activeSource = "saved";
+  // Source Tablist Click & WAI-ARIA Arrow Key Roving Navigation
+  els.btnTabSaved.addEventListener("click", () => switchSourceTab("saved"));
+  els.btnTabOpen.addEventListener("click", () => switchSourceTab("open"));
+
+  const handleTablistKeydown = (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const next = state.activeSource === "saved" ? "open" : "saved";
+      switchSourceTab(next, true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      switchSourceTab("open", true);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      switchSourceTab("saved", true);
+    }
+  };
+  els.btnTabSaved.addEventListener("keydown", handleTablistKeydown);
+  els.btnTabOpen.addEventListener("keydown", handleTablistKeydown);
+
+  // Native <dialog> close focus restoration
+  els.purgeConfirmDialog.addEventListener("close", () => {
     state.pendingPurgeGuids = null;
-    savePrefs();
-    render();
+    if (state.lastPurgeTriggerEl && document.contains(state.lastPurgeTriggerEl)) {
+      state.lastPurgeTriggerEl.focus();
+    }
+    state.lastPurgeTriggerEl = null;
+  });
+  els.btnCancelPurge.addEventListener("click", () => closePurgeDialog());
+  els.btnConfirmPurge.addEventListener("click", executeConfirmedNativePurge);
+
+  // Opt-In Companion Setup Dialog (Progressive Disclosure)
+  els.btnOpenCompanionModal.addEventListener("click", () => {
+    if (state.nativeConnected) {
+      switchSourceTab("saved");
+    } else {
+      openCompanionDialog(els.btnOpenCompanionModal);
+    }
   });
 
-  els.btnTabOpen.addEventListener("click", () => {
-    state.activeSource = "open";
-    state.pendingPurgeGuids = null;
-    savePrefs();
-    render();
+  els.companionDialog.addEventListener("close", () => {
+    if (state.lastCompanionTriggerEl && document.contains(state.lastCompanionTriggerEl)) {
+      state.lastCompanionTriggerEl.focus();
+    }
+    state.lastCompanionTriggerEl = null;
+  });
+  els.btnCloseCompanion.addEventListener("click", () => els.companionDialog.close());
+
+  els.btnGrantNativePerm.addEventListener("click", () => {
+    chrome.permissions.request({ permissions: ["nativeMessaging"] }).then(async (granted) => {
+      if (!granted) return;
+      state.nativePermMissing = false;
+      const connected = await probeNativeSavedGroupsIfPermitted(true);
+      if (connected) {
+        els.companionDialog.close();
+        showToast(`Connected! Loaded ${state.savedGroups.length} Saved Tab Groups.`);
+      } else {
+        updateCompanionModalStep();
+      }
+    });
+  });
+
+  els.btnCopyNativeCmd.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(els.nativeInstallCmd.textContent);
+    showToast("Copied install command to clipboard");
   });
 
   // View Switchers
@@ -1138,6 +1305,8 @@ function bindEvents() {
       activateClickSweepMode();
     }
   });
+
+  els.btnEmptyStartSweep.addEventListener("click", () => activateClickSweepMode());
 
   els.btnStopSweep.addEventListener("click", async () => {
     const res = await chrome.runtime.sendMessage({ type: "DISARM_SWEEP_MODE" });
@@ -1183,33 +1352,22 @@ function bindEvents() {
   });
 
   // Saved Bar Controls
-  els.btnRefreshSaved.addEventListener("click", refreshNativeSavedGroups);
+  els.btnRefreshSaved.addEventListener("click", () => probeNativeSavedGroupsIfPermitted(false));
 
   els.profileSelect.addEventListener("change", (e) => {
     state.selectedProfile = e.target.value;
     state.selectedSavedGuids.clear();
     savePrefs();
-    refreshNativeSavedGroups();
-  });
-
-  els.btnGrantNativePerm.addEventListener("click", () => {
-    chrome.permissions.request({ permissions: ["nativeMessaging"] }).then((granted) => {
-      if (granted) {
-        refreshNativeSavedGroups();
-      }
-    });
-  });
-
-  els.btnCopyNativeCmd.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(els.nativeInstallCmd.textContent);
-    showToast("Copied PowerShell install command to clipboard");
+    probeNativeSavedGroupsIfPermitted(false);
   });
 
   // Search & Shortcuts
-  els.searchInput.addEventListener("input", (e) => {
+  const syncSearchInput = (e) => {
     state.searchQuery = e.target.value;
     render();
-  });
+  };
+  els.searchInput.addEventListener("input", syncSearchInput);
+  els.searchInput.addEventListener("search", syncSearchInput);
 
   els.btnClearSearch.addEventListener("click", () => {
     state.searchQuery = "";
@@ -1219,22 +1377,19 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (els.purgeConfirmDialog.open || els.companionDialog.open) return;
     if (e.key === "/" && document.activeElement?.tagName !== "INPUT") {
       e.preventDefault();
       els.searchInput.focus();
       els.searchInput.select();
     } else if (e.key === "Escape") {
-      if (state.pendingPurgeGuids) {
-        state.pendingPurgeGuids = null;
+      if (state.searchQuery || els.searchInput.value) {
+        state.searchQuery = "";
+        els.searchInput.value = "";
         render();
         e.preventDefault();
       } else if (state.editingGroupId) {
         state.editingGroupId = null;
-        render();
-        e.preventDefault();
-      } else if (state.searchQuery) {
-        state.searchQuery = "";
-        els.searchInput.value = "";
         render();
         e.preventDefault();
       }
@@ -1270,9 +1425,9 @@ function bindEvents() {
     await refreshOpenGroups();
   });
 
-  // Bulk Checkbox (Adapts to active tab)
+  // Bulk Checkbox
   els.chkSelectAll.addEventListener("change", (e) => {
-    if (state.activeSource === "saved") {
+    if (state.nativeConnected && state.activeSource === "saved") {
       for (const g of getFilteredSavedGroups()) {
         if (e.target.checked) state.selectedSavedGuids.add(g.guid);
         else state.selectedSavedGuids.delete(g.guid);
@@ -1286,7 +1441,7 @@ function bindEvents() {
     render();
   });
 
-  // Saved Bulk Quick-Selects & Purge
+  // Saved Bulk Actions
   els.btnSelectUntitled.addEventListener("click", () => {
     for (const g of getFilteredSavedGroups()) {
       if (!g.title || !g.title.trim()) state.selectedSavedGuids.add(g.guid);
@@ -1307,18 +1462,8 @@ function bindEvents() {
 
   els.btnBulkPurgeSaved.addEventListener("click", () => {
     const guids = [...state.selectedSavedGuids];
-    if (guids.length) {
-      state.pendingPurgeGuids = guids;
-      renderHeaderAndBanners();
-    }
+    if (guids.length) openPurgeDialog(guids, els.btnBulkPurgeSaved);
   });
-
-  els.btnCancelPurge.addEventListener("click", () => {
-    state.pendingPurgeGuids = null;
-    renderHeaderAndBanners();
-  });
-
-  els.btnConfirmPurge.addEventListener("click", executeConfirmedNativePurge);
 
   // Open Strip Bulk Actions
   els.btnSelectCollapsed.addEventListener("click", () => {
@@ -1336,9 +1481,8 @@ function bindEvents() {
     ungroupOpenGroups([...state.selectedOpenIds]);
   });
 
-  // Delegated Container Clicks (Saved Bar + Open Strip)
+  // Delegated Container Clicks
   els.groupsContainer.addEventListener("click", async (e) => {
-    // 1. Saved Bar actions
     const savedEl = e.target.closest("[data-saved-action]");
     if (savedEl) {
       const action = savedEl.dataset.savedAction;
@@ -1377,20 +1521,23 @@ function bindEvents() {
         }
         case "purge-one-saved": {
           state.selectedSavedGuids.add(guid);
-          state.pendingPurgeGuids = [guid];
           render();
+          openPurgeDialog([guid], savedEl);
           break;
         }
         case "open-single-url": {
-          const url = savedEl.dataset.url;
-          if (url) await chrome.tabs.create({ url, active: true });
+          const safeUrl = sanitizeHttpUrl(savedEl.dataset.url);
+          if (safeUrl) {
+            await chrome.tabs.create({ url: safeUrl, active: true });
+          } else {
+            showToast("Blocked non-HTTP(S) URL for security");
+          }
           break;
         }
       }
       return;
     }
 
-    // 2. Open Strip actions
     const openEl = e.target.closest("[data-open-action]");
     if (!openEl) return;
     const action = openEl.dataset.openAction;
@@ -1528,7 +1675,8 @@ async function init() {
   await loadPrefsAndSession();
   bindEvents();
 
-  await Promise.all([refreshOpenGroups(), refreshNativeSavedGroups()]);
+  await refreshOpenGroups();
+  await probeNativeSavedGroupsIfPermitted(false);
 
   if (state.viewMode === "popup") {
     els.searchInput.focus();

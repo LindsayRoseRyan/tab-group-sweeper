@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Chrome Manifest V3 Native Messaging Stdio Host (`com.roseos.tab_group_sweeper`)
-// Strict 4-byte UInt32LE length-prefixed JSON framing over stdin/stdout.
+// Strict 4-byte UInt32LE length-prefixed JSON framing over stdin/stdout with strict input bounds.
 
-// Redirect any accidental console.log calls to stderr so stdout binary framing is never corrupted
 const rawStdoutWrite = process.stdout.write.bind(process.stdout);
 console.log = (...args) => console.error(...args);
 
@@ -15,6 +14,23 @@ const {
   readSavedGroupsFromProfile,
   listBackups
 } = require("./leveldb-store");
+
+const MAX_MESSAGE_BYTES = 1024 * 1024; // 1 MB hard cap on incoming stdio frames
+const SAFE_PROFILE_REGEX = /^(Default|Profile \d{1,4})$/;
+const SAFE_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeProfileId(input) {
+  const str = String(input || "Default").trim();
+  return SAFE_PROFILE_REGEX.test(str) ? str : "Default";
+}
+
+function sanitizeUuidList(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => String(item || "").trim())
+    .filter((item) => SAFE_UUID_REGEX.test(item))
+    .slice(0, 5000);
+}
 
 function sendNativeResponse(payload) {
   const jsonBytes = Buffer.from(JSON.stringify(payload), "utf8");
@@ -30,7 +46,7 @@ async function handleMessage(msg) {
       const backups = listBackups();
       return {
         ok: true,
-        hostVersion: "1.2.0",
+        hostVersion: "1.2.2",
         profiles: profiles.map((p) => ({ id: p.id, displayName: p.displayName })),
         backupCount: backups.length,
         latestBackup: backups[0] || null
@@ -38,7 +54,8 @@ async function handleMessage(msg) {
     }
 
     case "LIST_SAVED_GROUPS": {
-      const data = await readSavedGroupsFromProfile(msg.profile || "Default");
+      const profile = sanitizeProfileId(msg.profile);
+      const data = await readSavedGroupsFromProfile(profile);
       return {
         ok: true,
         ...data
@@ -46,11 +63,11 @@ async function handleMessage(msg) {
     }
 
     case "SCHEDULE_BULK_PURGE": {
-      const groupGuids = Array.isArray(msg.groupGuids) ? msg.groupGuids : [];
+      const profile = sanitizeProfileId(msg.profile);
+      const groupGuids = sanitizeUuidList(msg.groupGuids);
       const cleanOrphans = msg.cleanOrphans !== false;
-      const profile = msg.profile || "Default";
       if (!groupGuids.length && !cleanOrphans) {
-        return { ok: false, error: "No saved groups selected for purge." };
+        return { ok: false, error: "No valid saved group UUIDs selected for purge." };
       }
 
       const jobPath = path.join(getAppDataDir(), `purge-job-${Date.now()}.json`);
@@ -63,7 +80,7 @@ async function handleMessage(msg) {
           relaunch: msg.relaunch !== false,
           requestedAt: Date.now()
         }),
-        "utf8"
+        { encoding: "utf8", mode: 0o600 }
       );
 
       const workerScript = path.join(__dirname, "purge-worker.js");
@@ -83,7 +100,7 @@ async function handleMessage(msg) {
 
     case "GET_BACKUP_GROUPS": {
       const backups = listBackups();
-      const match = backups.find((b) => b.id === msg.backupId) || backups[0];
+      const match = backups.find((b) => b.id === String(msg.backupId || "")) || backups[0];
       return {
         ok: true,
         backup: match || null
@@ -91,11 +108,10 @@ async function handleMessage(msg) {
     }
 
     default:
-      return { ok: false, error: `Unknown native action: ${msg?.action}` };
+      return { ok: false, error: `Unknown native action: ${String(msg?.action || "")}` };
   }
 }
 
-// Read 4-byte length-prefixed messages from stdin
 let inputBuffer = Buffer.alloc(0);
 
 process.stdin.on("data", (chunk) => {
@@ -110,6 +126,10 @@ async function processQueue() {
   try {
     while (inputBuffer.length >= 4) {
       const msgLen = inputBuffer.readUInt32LE(0);
+      if (msgLen > MAX_MESSAGE_BYTES) {
+        sendNativeResponse({ ok: false, error: "Message exceeds 1 MB limit." });
+        process.exit(1);
+      }
       if (inputBuffer.length < 4 + msgLen) break;
 
       const jsonSlice = inputBuffer.subarray(4, 4 + msgLen).toString("utf8");
